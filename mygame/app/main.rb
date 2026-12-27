@@ -87,7 +87,9 @@ class Game
       offset = Hex.to_offset(@hovered)
       info += "     q #{@hovered.q}   r #{@hovered.r}     Столбец #{offset.col}   Строка #{offset.row}"
       info += "     Расстояние #{Hex.distance(@selected, @hovered)}" if @selected
-      info += "     Высота #{@lab.result[:field][@hovered[:index]].round(3)}" if @lab.layer == :field
+      if @lab.layer == :field || @lab.layer == :elevation
+        info += "     Значение #{@lab.result[@lab.layer][@hovered[:index]].round(3)}"
+      end
     end
     outputs.primitives << { x: 0, y: 0, w: MapLab::LEFT, h: 74, path: :solid, **MapLab::PANEL }
     outputs.primitives << { x: 28, y: 65, size_px: 18, text: info, **TEXT_COLOR }

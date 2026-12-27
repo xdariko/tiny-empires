@@ -9,7 +9,7 @@ def generate_sample(options = {})
 end
 
 def test_noise_repeatability(args, assert)
-  [:value, :perlin].each do |kernel|
+  MapRecipe::KERNELS.keys.each do |kernel|
     first = generate_sample(noise: kernel, seed: 7)
     assert.equal! first[:land], 400
     assert.true! first[:terrain] != generate_sample(noise: kernel, seed: 8)[:terrain]
@@ -70,7 +70,8 @@ def test_recipe_validation(args, assert)
   assert.equal! base.with(seed: 2)[:seed], 2
   assert.equal! base[:seed], 1
   [{ seed: -1 }, { seed: 1.5 }, { gain: -0.5 }, { warp: 9 }, { octave: 3 },
-   { source: :missing }, { noise: :unknown }, { filters: [:bad] }].each do |bad|
+   { source: :missing }, { noise: :unknown }, { filters: [:bad] },
+   { shape: :missing }, { contrast: :invalid }, { filters: [:relief, :smooth] }].each do |bad|
     rejected = false
     begin
       MapRecipe.new(bad)
@@ -86,11 +87,54 @@ def test_noise_and_warp_independent_options(args, assert)
   assert.true! base[:field] != generate_sample(noise: :perlin)[:field]
   assert.true! base[:field] != generate_sample(warp: 4)[:field]
   assert.equal! base[:field], generate_sample(filters: [:smooth])[:field]
-  [:value, :perlin].each do |noise|
+  MapRecipe::KERNELS.keys.each do |noise|
     edge = generate_sample(noise: noise, warp: 8, octaves: 5, scale: 4, profile: :archipelago)
     assert.equal! edge[:land], 400
     assert.equal! edge[:field].length, 1000
   end
+end
+
+def test_octave_shapes_and_contrast(args, assert)
+  assert.equal! NoiseLand.shape(0.5, :ridge), 1.0
+  assert.equal! NoiseLand.shape(0.0, :ridge), 0.0
+  assert.equal! NoiseLand.shape(0.75, :ridge), 0.25
+  assert.equal! NoiseLand.shape(0.75, :turbulence), 0.5
+  assert.equal! NoiseLand.standardize([1.0, 1.0]), [0.5, 0.5]
+  values = generate_sample(noise: :simplex, shape: :ridge, contrast: :fixed, mask: 0)[:field]
+  mean = values.inject(0.0) { |s, x| s + x } / values.length
+  var = values.inject(0.0) { |s, x| s + (x - mean)**2 } / values.length
+  assert.true! (mean - 0.5).abs < 1e-6
+  assert.true! (Math.sqrt(var) - 0.15).abs < 1e-6
+end
+
+def test_guided_respects_regions(args, assert)
+  { continents: [200, 200], pangaea: [400], archipelago: [50] * 8 }.each do |profile, expected|
+    settings = { noise: :simplex, profile: profile, contrast: :fixed }
+    guided = generate_sample(settings.merge(source: :guided))
+    assert.equal! guided[:areas][:sizes], expected
+    assert.equal! guided[:field], generate_sample(settings)[:field]
+    assert.equal! guided[:terrain], generate_sample(settings.merge(source: :guided))[:terrain]
+    assert.true! guided[:terrain] != generate_sample(source: :regions, profile: profile)[:terrain]
+  end
+end
+
+def test_new_noise_boundaries(args, assert)
+  [SimplexNoise, WorleyNoise].each do |kernel|
+    field = kernel.new(2.0, MapRandom.new(88, 2), 40, 25)
+    [[-8, -8], [-8, 33], [48, -8], [48, 33], [0, 0], [1.5, 1.5]].each do |x, y|
+      value = field.sample(x, y)
+      assert.true! value >= 0 && value <= 1
+      assert.true! (value - field.sample(x + 0.000001, y)).abs < 0.00001
+    end
+  end
+  # With a site at the center of every square, the closest distance is known.
+  rng = Object.new
+  def rng.unit
+    0.5
+  end
+  field = WorleyNoise.new(1, rng, 40, 25)
+  assert.equal! field.sample(0.5, 0.5), 1.0
+  assert.equal! field.sample(0, 0), 0.5
 end
 
 def test_reuse_map_and_export(args, assert)
@@ -120,4 +164,30 @@ def test_filter_and_coast_on_small_grid(args, assert)
   terrain[4] = :water
   terrain[map.neighbor_indices[4][3]] = :plain
   assert.equal! CellularSmoothing.apply(map, terrain)[4], :plain
+end
+
+def test_common_relief(args, assert)
+  noise = generate_sample(seed: 20, filters: [:relief])
+  guided = generate_sample(seed: 20, source: :guided, noise: :worley, warp: 8, filters: [:relief])
+  assert.equal! noise[:elevation], guided[:elevation]
+  assert.true! noise[:elevation] != generate_sample(seed: 21, filters: [:relief])[:elevation]
+  assert.equal! noise[:terrain].count(:mountain), 32
+  assert.equal! noise[:terrain].count(:hills), 88
+  assert.equal! noise[:terrain].count(:plain), 280
+  assert.equal! noise[:terrain].count(:water), 600
+  assert.equal! Relief.classify(Array.new(10, :plain), Array.new(10, 0.1)).first(4),
+                [:mountain, :hills, :hills, :plain]
+end
+
+def test_relief_keeps_shore_after_smoothing(args, assert)
+  map = HexMap.new(cols: 40, rows: 25, hex_size: 32)
+  base = MapRecipe.new(source: :random, filters: [:smooth])
+  raised = MapGenerator.generate(map, base.with(filters: [:smooth, :relief]))
+  assert.equal! map.cells[10][:elevation], raised[:elevation][10]
+  flat = MapGenerator.generate(map, base)
+  assert.equal! map.cells[10][:elevation], nil
+  assert.equal! raised[:areas], flat[:areas]
+  assert.equal! raised[:coast], flat[:coast]
+  assert.equal! raised[:terrain].count(:mountain), (flat[:land] * 0.08).round
+  assert.equal! raised[:terrain].count(:hills), (flat[:land] * 0.22).round
 end

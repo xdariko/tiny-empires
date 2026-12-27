@@ -4,7 +4,7 @@ class MapView
   TERRAIN_COLORS = {
     water:    { r: 36,  g: 77,  b: 105 },
     plain:    { r: 133, g: 174, b: 126 },
-    hills:    { r: 128, g: 142, b: 82 },
+    hills:    { r: 188, g: 143, b: 75 },
     mountain: { r: 231, g: 213, b: 192 }
   }
 

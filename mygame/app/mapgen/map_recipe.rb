@@ -1,12 +1,15 @@
 require 'app/mapgen/map_random.rb'
 require 'app/mapgen/noise_field.rb'
 require 'app/mapgen/land_sources.rb'
+require 'app/mapgen/relief.rb'
 
 class MapRecipe
-  VERSION = 1
-  SOURCES = { noise: NoiseLand, regions: RegionLand, random: RandomLand, demo: PassageLand }
-  KERNELS = { value: ValueNoise, perlin: PerlinNoise }
-  FILTERS = { smooth: CellularSmoothing }
+  VERSION = 2
+  SOURCES = { noise: NoiseLand, regions: RegionLand, guided: GuidedLand, random: RandomLand, demo: PassageLand }
+  KERNELS = { value: ValueNoise, perlin: PerlinNoise, simplex: SimplexNoise, worley: WorleyNoise }
+  SHAPES = [:normal, :ridge, :turbulence]
+  CONTRASTS = [:native, :fixed]
+  FILTERS = { smooth: CellularSmoothing, relief: Relief }
 
   # These centers, sea lanes and thresholds are for the 40 x 25 research grid.
   PROFILES = {
@@ -20,7 +23,7 @@ class MapRecipe
   DEFAULTS = {
     seed: 1, attempt: 1, profile: :continents, source: :noise, land: 400,
     noise: :value, scale: 16, octaves: 3, gain: 0.5, mask: 1.0, warp: 0,
-    filters: [], passage: :water
+    filters: [], passage: :water, shape: :normal, contrast: :native
   }
 
   def initialize(options = {})
@@ -52,12 +55,15 @@ class MapRecipe
 
   def validate
     { source: SOURCES.keys, noise: KERNELS.keys, profile: PROFILES.keys,
-      passage: [:water, :plain, :mountain] }.each do |key, choices|
+      shape: SHAPES, contrast: CONTRASTS, passage: [:water, :plain, :mountain] }.each do |key, choices|
       raise ArgumentError, "Invalid #{key}" unless choices.include?(self[key])
     end
     filters = self[:filters]
     unless filters.is_a?(Array) && (filters - FILTERS.keys).empty?
       raise ArgumentError, "Invalid filters"
+    end
+    if filters.include?(:relief) && filters.index(:relief) != filters.length - 1
+      raise ArgumentError, "Relief must run once, after coastline filters"
     end
     { seed: 0..999999, attempt: 1..32, land: 8..800, octaves: 1..5, scale: 4..32 }.each do |key, range|
       raise ArgumentError, "Invalid #{key}" unless self[key].is_a?(Integer) && range.include?(self[key])

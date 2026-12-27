@@ -9,14 +9,20 @@ module MapGenerator
     raw = output[:terrain]
     check_terrain(raw, map.cells.length)
     terrain = raw.freeze
+    elevation = nil
     recipe[:filters].each do |name|
-      terrain = MapRecipe::FILTERS[name].apply(map, terrain)
+      stage = MapRecipe::FILTERS[name].transform(map, terrain, recipe)
+      elevation = stage[:elevation] if stage[:elevation]
+      terrain = stage[:terrain]
       check_terrain(terrain, map.cells.length)
       terrain.freeze
     end
-    map.cells.each_with_index { |cell, i| cell[:terrain] = terrain[i] }
+    map.cells.each_with_index do |cell, i|
+      cell[:terrain] = terrain[i]
+      cell[:elevation] = elevation && elevation[i]
+    end
     LandProfile.measure(map, recipe[:profile]).merge(
-      recipe: recipe, raw: raw, terrain: terrain, field: output[:field]
+      recipe: recipe, raw: raw, terrain: terrain, field: output[:field], elevation: elevation
     )
   end
 

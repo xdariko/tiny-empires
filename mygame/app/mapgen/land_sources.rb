@@ -29,17 +29,18 @@ module NoiseLand
     kernel = MapRecipe::KERNELS[recipe[:noise]]
     layers = Array.new(recipe[:octaves]) do |i|
       step = recipe[:scale].fdiv(2**i)
-      NoiseField.new(kernel, step, recipe.stream(1 + i), map.cols, map.rows)
+      kernel.new(step, recipe.stream(1 + i), map.cols, map.rows)
     end
     warp = recipe[:warp]
     if warp > 0
-      dx = NoiseField.new(ValueNoise, 8, recipe.stream(10), map.cols, map.rows)
-      dy = NoiseField.new(ValueNoise, 8, recipe.stream(11), map.cols, map.rows)
+      dx = ValueNoise.new(8, recipe.stream(10), map.cols, map.rows)
+      dy = ValueNoise.new(8, recipe.stream(11), map.cols, map.rows)
     end
     centers = recipe.profile[:centers].map { |col, row| point(map.cell_at(col, row)) }
     divisor = 2.0 * recipe.profile[:sigma]**2
 
-    map.cells.map do |cell|
+    mask = []
+    noise = map.cells.map do |cell|
       x, y = point(cell)
       if warp > 0
         x, y = x + warp * (2 * dx.sample(x, y) - 1), y + warp * (2 * dy.sample(x, y) - 1)
@@ -48,13 +49,33 @@ module NoiseLand
       weight = 1.0
       total = 0.0
       layers.each do |layer|
-        sum += weight * layer.sample(x, y)
+        sum += weight * shape(layer.sample(x, y), recipe[:shape])
         total += weight
         weight *= recipe[:gain]
       end
       distance2 = centers.map { |cx, cy| (cx - x)**2 + (cy - y)**2 }.min
-      sum / total + recipe[:mask] * Math.exp(-distance2 / divisor)
+      mask << recipe[:mask] * Math.exp(-distance2 / divisor)
+      sum / total
     end
+    noise = standardize(noise) if recipe[:contrast] == :fixed
+    Array.new(noise.length) { |i| noise[i] + mask[i] }
+  end
+
+  def self.shape(value, mode)
+    case mode
+    when :ridge then (1 - (2 * value - 1).abs)**2
+    when :turbulence then (2 * value - 1).abs
+    else value
+    end
+  end
+
+  # Match spatial variance before adding the profile, without clipping peaks.
+  def self.standardize(values)
+    mean = values.inject(0.0) { |sum, x| sum + x } / values.length
+    variance = values.inject(0.0) { |sum, x| sum + (x - mean)**2 } / values.length
+    return Array.new(values.length, 0.5) if variance < 1e-12
+    factor = 0.15 / Math.sqrt(variance)
+    values.map { |value| 0.5 + (value - mean) * factor }
   end
 
   def self.point(cell)
@@ -64,6 +85,10 @@ end
 
 module RegionLand
   def self.build(map, recipe)
+    grow(map, recipe, nil)
+  end
+
+  def self.grow(map, recipe, priority)
     profile = recipe.profile
     terrain = Array.new(map.cells.length, :water)
     blocked = terrain.each_index.map do |i|
@@ -77,7 +102,12 @@ module RegionLand
       rng = recipe.stream(16 + region)
       quota.times do
         raise "Region #{region} exhausted" if frontier.empty?
-        index = frontier.delete_at(rng.index(frontier.length))
+        # Sorted frontier makes ties deterministic, including flat fields.
+        index = if priority
+                  frontier.delete(frontier.max_by { |j| priority[j] })
+                else
+                  frontier.delete_at(rng.index(frontier.length))
+                end
         terrain[index] = :plain
         map.neighbor_indices[index].each do |j|
           next if blocked[j] || terrain[j] == :plain
@@ -88,6 +118,13 @@ module RegionLand
       end
     end
     { terrain: terrain }
+  end
+end
+
+module GuidedLand
+  def self.build(map, recipe)
+    field = NoiseLand.heights(map, recipe)
+    RegionLand.grow(map, recipe, field).merge(field: field)
   end
 end
 
@@ -113,6 +150,10 @@ module PassageLand
 end
 
 module CellularSmoothing
+  def self.transform(map, terrain, recipe)
+    { terrain: apply(map, terrain) }
+  end
+
   def self.apply(map, terrain)
     map.neighbor_indices.each_with_index.map do |neighbors, i|
       count = neighbors.count { |j| terrain[j] != :water }

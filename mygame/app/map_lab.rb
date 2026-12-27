@@ -3,6 +3,7 @@ require 'app/mapgen/land_export.rb'
 
 class MapLab
   LEFT = 950
+  ROW_HEIGHT = 31
   COLORS = [
     { r: 111, g: 195, b: 154 }, { r: 237, g: 175, b: 100 },
     { r: 173, g: 145, b: 220 }, { r: 105, g: 181, b: 211 },
@@ -13,9 +14,11 @@ class MapLab
     noise: "Шум", regions: "Рост областей", random: "Случайно", demo: "Перешеек",
     continents: "Континенты", pangaea: "Пангея", archipelago: "Архипелаг",
     water: "Пролив", plain: "Равнина", mountain: "Гора",
-    value: "Значений", perlin: "Перлина",
-    terrain: "Суша и вода", areas: "Массивы суши", walkable: "Проходимость",
-    raw: "До обработки", field: "Поле высот"
+    value: "Значений", perlin: "Перлина", simplex: "Simplex", worley: "Ворли",
+    guided: "Рост по шуму", normal: "Обычные", ridge: "Гребни", turbulence: "Модуль",
+    native: "Исходный", fixed: "СКО 0,15",
+    terrain: "Местность", areas: "Массивы суши", walkable: "Проходимость",
+    raw: "До обработки", field: "Поле суши", elevation: "Высота рельефа"
   }
   TEXT = { r: 235, g: 241, b: 234 }
   DIM = { r: 166, g: 192, b: 202 }
@@ -36,6 +39,7 @@ class MapLab
     @recipe = recipe
     @layers = [:terrain, :areas, :walkable, :raw]
     @layers << :field if @result[:field]
+    @layers << :elevation if @result[:elevation]
     @layer = :terrain unless @layers.include?(@layer)
     @notice = nil
     @buttons = controls
@@ -49,11 +53,13 @@ class MapLab
       [:profile, "Мир", "P", MapRecipe::PROFILES.keys],
       [:layer, "Слой", "Tab", @layers]
     ]
-    if @recipe[:source] == :noise
+    if [:noise, :guided].include?(@recipe[:source])
       buttons += [
         [:noise, "Шум", "N", MapRecipe::KERNELS.keys],
         [:scale, "Масштаб", "F", [16, 8, 24, 32]],
         [:octaves, "Октавы", "O", [1, 2, 3, 4, 5]],
+        [:shape, "Форма октав", "H", MapRecipe::SHAPES],
+        [:contrast, "Разброс", "V", MapRecipe::CONTRASTS],
         [:mask, "Маска", "K", [0.0, 0.5, 1.0, 1.5]],
         [:warp, "Искажение", "G", [0, 2, 4, 8]]
       ]
@@ -61,7 +67,8 @@ class MapLab
     if @recipe[:source] == :demo
       buttons << [:passage, "Переход", "T", [:water, :plain, :mountain]]
     else
-      buttons << [:filters, "Автомат", "C", [[], [:smooth]]]
+      buttons << [:smooth, "Автомат", "C", nil]
+      buttons << [:relief, "Рельеф", "L", nil]
     end
     buttons
   end
@@ -71,6 +78,12 @@ class MapLab
     return unless control
     if key == :seed
       @editing = ""
+      return
+    end
+    if MapRecipe::FILTERS.key?(key)
+      active = @recipe[:filters]
+      enabled = active.include?(key) ? active - [key] : active + [key]
+      update(@recipe.with(filters: MapRecipe::FILTERS.keys.select { |name| enabled.include?(name) }))
       return
     end
     choices = control[3]
@@ -101,8 +114,8 @@ class MapLab
     action = nil
     if mouse.x >= LEFT && mouse.key_down.left
       @buttons.each_with_index do |button, i|
-        y = 618 - i * 40
-        action = button[0] if mouse.y >= y && mouse.y < y + 36
+        y = 654 - (i + 1) * ROW_HEIGHT
+        action = button[0] if mouse.y >= y && mouse.y < y + ROW_HEIGHT - 3
       end
       action = :export if mouse.y >= 16 && mouse.y <= 55
     end
@@ -120,8 +133,8 @@ class MapLab
   end
 
   def prepare_colors
-    field = @result[:field]
-    if @layer == :field
+    if @layer == :field || @layer == :elevation
+      field = @result[@layer]
       low = field.min
       span = [field.max - low, 0.000001].max
     end
@@ -131,7 +144,7 @@ class MapLab
       when :areas, :walkable
         id = @result[@layer][:labels][i]
         id ? COLORS[id % COLORS.length] : MapView::TERRAIN_COLORS[cell[:terrain]]
-      when :field
+      when :field, :elevation
         value = (field[i] - low) / span
         { r: (27 + 221 * value).round, g: (55 + 176 * value).round, b: (88 + 75 * value).round }
       when :raw
@@ -153,15 +166,17 @@ class MapLab
     label 1256, 696, "v#{MapRecipe::VERSION}", 16, DIM, 1
     @buttons.each_with_index do |button, i|
       key, title, hotkey = button
-      y = 618 - i * 40
-      hover = mouse.x >= LEFT && mouse.y >= y && mouse.y < y + 36
-      box 965, y, 300, 36, hover ? MapView::TERRAIN_COLORS[:water] : BUTTON
-      label 975, y + 28, hotkey, 15, GOLD
-      label 1027, y + 28, title, 16, DIM
+      y = 654 - (i + 1) * ROW_HEIGHT
+      hover = mouse.x >= LEFT && mouse.y >= y && mouse.y < y + ROW_HEIGHT - 3
+      box 965, y, 300, ROW_HEIGHT - 3, hover ? MapView::TERRAIN_COLORS[:water] : BUTTON
+      label 975, y + 25, hotkey, 15, GOLD
+      label 1027, y + 25, title, 16, DIM
       value = key == :layer ? @layer : @recipe[key]
-      value = value.empty? ? "Выкл" : "1 шаг" if key == :filters
+      if MapRecipe::FILTERS.key?(key)
+        value = @recipe[:filters].include?(key) ? "Вкл" : "Выкл"
+      end
       value = "#{@editing}_" if key == :seed && @editing
-      label 1254, y + 29, (NAMES[value] || value.to_s), 17, TEXT, 1
+      label 1254, y + 26, (NAMES[value] || value.to_s), 17, TEXT, 1
     end
     areas = @result[:areas][:sizes]
     sizes = @layer == :walkable ? @result[:walkable][:sizes] : areas
