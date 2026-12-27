@@ -2,10 +2,10 @@ class MapView
   INSET = 0.94
 
   TERRAIN_COLORS = {
-    water:    { r: 38,  g: 70,  b: 110 },
-    plain:    { r: 88,  g: 129, b: 87 },
+    water:    { r: 36,  g: 77,  b: 105 },
+    plain:    { r: 133, g: 174, b: 126 },
     hills:    { r: 128, g: 142, b: 82 },
-    mountain: { r: 140, g: 134, b: 128 }
+    mountain: { r: 231, g: 213, b: 192 }
   }
 
   attr_reader :map, :camera
@@ -17,7 +17,8 @@ class MapView
 
   def render outputs
     map.each_cell_in(camera.viewport) do |cell|
-      fill outputs, cell, TERRAIN_COLORS[cell[:terrain]]
+      color = block_given? ? yield(cell) : TERRAIN_COLORS[cell[:terrain]]
+      fill outputs, cell, color
     end
   end
 

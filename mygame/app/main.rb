@@ -2,6 +2,7 @@ require 'app/hex/hex.rb'
 require 'app/hex/hex_map.rb'
 require 'app/hex/camera.rb'
 require 'app/hex/map_view.rb'
+require 'app/map_lab.rb'
 
 class Game
   attr_dr
@@ -16,7 +17,13 @@ class Game
 
   def initialize
     @map = HexMap.new cols: 40, rows: 25, hex_size: 32
-    @camera = Camera.new x: @map.bounds.w / 2, y: @map.bounds.h / 2
+    @lab = MapLab.new(@map)
+    fit_map
+  end
+
+  def fit_map
+    @camera = Camera.new x: @map.bounds.w / 2, y: @map.bounds.h / 2, zoom: 0.4
+    @camera.pan((Camera::SCREEN_W - MapLab::LEFT) / 2, 0)
     @view = MapView.new @map, @camera
   end
 
@@ -27,6 +34,12 @@ class Game
 
   def input
     mouse = inputs.mouse
+    if @lab.input(inputs)
+      @last_mouse = nil
+      @hovered = nil
+      return
+    end
+    fit_map if inputs.keyboard.key_down.space
 
     @camera.pan inputs.left_right * PAN_SPEED, inputs.up_down * PAN_SPEED
     if mouse.button_right && @last_mouse
@@ -44,43 +57,42 @@ class Game
 
   def render
     outputs.background_color = [20, 24, 32]
-    @view.render outputs
+    @view.render(outputs) { |cell| @lab.color(cell) }
 
     if @selected && @hovered
       Hex.line(@selected, @hovered).each do |hex|
         cell = @map.at hex
-        @view.fill outputs, cell, LINE_COLOR if cell
+        @view.outline outputs, cell, LINE_COLOR if cell
       end
     elsif @hovered
-      @view.fill outputs, @hovered, HOVER_COLOR
+      @view.outline outputs, @hovered, HOVER_COLOR
     end
 
     if @selected
-      @view.fill outputs, @selected, SELECTED_COLOR
       @view.outline outputs, @selected, SELECTED_COLOR
     end
 
     render_info
+    @lab.render(outputs, inputs.mouse)
   end
 
   def render_info
-    lines = []
+    recipe = @lab.result[:recipe]
+    outputs.primitives << { x: 0, y: 646, w: MapLab::LEFT, h: 74, path: :solid, **MapLab::PANEL }
+    outputs.primitives << { x: 28, y: 700, text: "TINY EMPIRES", size_px: 26, **MapLab::GOLD }
+    outputs.primitives << { x: 920, y: 698, anchor_x: 1, size_px: 20, **TEXT_COLOR,
+                            text: "#{MapLab::NAMES[recipe[:profile]]}   /   #{MapLab::NAMES[@lab.layer]}   /   #{recipe[:seed]}" }
+    info = "40 × 25     Масштаб ×#{@camera.zoom.round(2)}"
     if @hovered
-      offset = Hex.to_offset @hovered
-      lines << "hex q=#{@hovered.q} r=#{@hovered.r}   col=#{offset.col} row=#{offset.row}"
-      lines << "distance from selected: #{Hex.distance @selected, @hovered}" if @selected
+      offset = Hex.to_offset(@hovered)
+      info += "     q #{@hovered.q}   r #{@hovered.r}     Столбец #{offset.col}   Строка #{offset.row}"
+      info += "     Расстояние #{Hex.distance(@selected, @hovered)}" if @selected
+      info += "     Высота #{@lab.result[:field][@hovered[:index]].round(3)}" if @lab.layer == :field
     end
-    lines << "zoom x#{@camera.zoom.round(2)}"
-
-    outputs.primitives << { x: 0, y: 720 - 16 - lines.length * 24, w: 420, h: 16 + lines.length * 24,
-                            path: :solid, r: 0, g: 0, b: 0, a: 160 }
-    lines.each_with_index do |text, i|
-      outputs.primitives << { x: 12, y: 720 - 8 - i * 24, text: text, size_px: 18, **TEXT_COLOR }
-    end
-
-    outputs.primitives << { x: 0, y: 0, w: 560, h: 36, path: :solid, r: 0, g: 0, b: 0, a: 160 }
-    outputs.primitives << { x: 12, y: 28, size_px: 16, **TEXT_COLOR,
-                            text: "WASD / arrows / right mouse drag: pan    wheel: zoom    left click: select" }
+    outputs.primitives << { x: 0, y: 0, w: MapLab::LEFT, h: 74, path: :solid, **MapLab::PANEL }
+    outputs.primitives << { x: 28, y: 65, size_px: 18, text: info, **TEXT_COLOR }
+    outputs.primitives << { x: 28, y: 33, size_px: 16, **MapLab::DIM,
+                            text: "WASD / ПКМ   Камера       Колесо   Масштаб       ЛКМ   Выбор       Пробел   Вся карта" }
   end
 end
 

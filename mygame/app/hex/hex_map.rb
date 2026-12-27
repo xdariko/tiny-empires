@@ -8,7 +8,7 @@ class HexMap
     @cells = Array.new(cols * rows) do |i|
       hex = Hex.from_offset i % cols, i.idiv(cols)
       center = Hex.to_pixel hex, hex_size
-      { q: hex.q, r: hex.r, x: center.x, y: center.y, terrain: :plain }
+      { index: i, q: hex.q, r: hex.r, x: center.x, y: center.y, terrain: :plain }
     end
   end
 
@@ -29,6 +29,11 @@ class HexMap
 
   def neighbors hex
     Hex.neighbors(hex).map { |n| at n }.compact
+  end
+
+  # Geometry stays fixed while terrain changes between runs.
+  def neighbor_indices
+    @neighbor_indices ||= cells.map { |cell| neighbors(cell).map { |n| n[:index] } }
   end
 
   def at_pixel x, y
